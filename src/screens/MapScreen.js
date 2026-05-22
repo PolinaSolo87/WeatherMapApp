@@ -6,14 +6,16 @@ import {
   Text,
   ScrollView,
   Alert,
-  Modal,
   Dimensions,
   ActivityIndicator
 } from 'react-native';
 import { WebView } from 'react-native-webview';
+import { getWeatherByCity } from '../services/weatherAPI';
+import { getWeatherIcon, getTempColor } from '../utils/icons';
 
 const { width, height } = Dimensions.get('window');
 
+// 7 городов согласно заданию
 const CITIES = [
   { name: 'Москва', coord: { lat: 55.7558, lon: 37.6173 } },
   { name: 'Санкт-Петербург', coord: { lat: 59.9343, lon: 30.3351 } },
@@ -27,34 +29,27 @@ const CITIES = [
 export default function MapScreen() {
   const webviewRef = useRef(null);
   const [loading, setLoading] = useState(true);
-  const [selectedCity, setSelectedCity] = useState(null);
-  const [selectedWeather, setSelectedWeather] = useState(null);
-  const [modalVisible, setModalVisible] = useState(false);
+  const [weatherData, setWeatherData] = useState({});
   const [activeLayer, setActiveLayer] = useState('temperature');
-  const [weatherCache, setWeatherCache] = useState({});
 
-  // Загрузка погоды для города
-  const loadWeatherForCity = async (cityName) => {
-    if (weatherCache[cityName]) return weatherCache[cityName];
-    
-    try {
-      const { getWeatherByCity } = await import('../services/weatherAPI');
-      const weather = await getWeatherByCity(cityName);
-      setWeatherCache(prev => ({ ...prev, [cityName]: weather }));
-      return weather;
-    } catch (error) {
-      console.error('Weather error:', error);
-      return null;
-    }
-  };
-
-  // Загрузка погоды для всех городов при старте
+  // Загрузка погоды для всех городов
   useEffect(() => {
-    CITIES.forEach(city => {
-      loadWeatherForCity(city.name);
-    });
+    const loadAllWeather = async () => {
+      const data = {};
+      for (const city of CITIES) {
+        try {
+          const weather = await getWeatherByCity(city.name);
+          data[city.name] = weather;
+        } catch (error) {
+          console.error(`Ошибка загрузки ${city.name}:`, error);
+        }
+      }
+      setWeatherData(data);
+    };
+    loadAllWeather();
   }, []);
 
+  // Кнопка "Вернуться к центру"
   const centerMap = () => {
     const jsCode = `
       if (map) {
@@ -65,6 +60,7 @@ export default function MapScreen() {
     webviewRef.current?.injectJavaScript(jsCode);
   };
 
+  // Кнопка "Показать все маркеры"
   const showAllMarkers = () => {
     const bounds = CITIES.map(c => `[${c.coord.lat}, ${c.coord.lon}]`).join(',');
     const jsCode = `
@@ -77,66 +73,54 @@ export default function MapScreen() {
     webviewRef.current?.injectJavaScript(jsCode);
   };
 
-  const handleMarkerPress = async (cityName) => {
-    const weather = await loadWeatherForCity(cityName);
-    if (!weather) {
-      Alert.alert('Ошибка', `Не удалось загрузить погоду для города ${cityName}`);
-      return;
-    }
-    setSelectedCity(cityName);
-    setSelectedWeather(weather);
-    setModalVisible(true);
-  };
-
-  const showLayerInfo = (layer) => {
-    const layerInfo = {
-      temperature: '🌡️ ТЕМПЕРАТУРА\n\nОтображается цветом маркера:\n• Синий: -20° и ниже\n• Зелёный: 0-10°\n• Жёлтый: 10-20°\n• Оранжевый: 20-30°\n• Красный: 30°+',
-      rain: '🌧️ ОСАДКИ\n\n• ☀️ Ясно\n• 🌧️ Дождь\n• ❄️ Снег\n• ⛈️ Гроза\n• 🌫️ Туман',
-      wind: '💨 ВЕТЕР\n\nСкорость в м/с\nНаправление указано стрелкой',
-      clouds: '☁️ ОБЛАЧНОСТЬ\n\nОтображается в процентах (0-100%)\nЧем выше %, тем пасмурнее',
-      pressure: '📊 ДАВЛЕНИЕ\n\nИзмеряется в гПа (гектопаскалях)\nНорма: 1013 гПа'
-    };
-    Alert.alert(`📋 Слой: ${layer}`, layerInfo[layer]);
-  };
-
-  // Генерация HTML с картой
+  // Генерация HTML карты
   const getMapHTML = () => {
-    // Создаём JavaScript для маркеров с данными из кэша
+    // Создаём маркеры с данными погоды
     const markersJS = CITIES.map(city => {
-      const weather = weatherCache[city.name];
+      const weather = weatherData[city.name];
       let icon = '📍';
       let temp = '?';
       let color = '#3b82f6';
       
       if (weather) {
         temp = Math.round(weather.main.temp);
-        const id = weather.weather[0].id;
-        if (id === 800) icon = '☀️';
-        else if (id >= 600 && id < 700) icon = '❄️';
-        else if (id >= 300 && id < 600) icon = '🌧️';
-        else if (id >= 200 && id < 300) icon = '⛈️';
-        else if (id >= 700 && id < 800) icon = '🌫️';
+        const weatherId = weather.weather[0].id;
+        if (weatherId === 800) icon = '☀️';
+        else if (weatherId >= 600 && weatherId < 700) icon = '❄️';
+        else if (weatherId >= 300 && weatherId < 600) icon = '🌧️';
+        else if (weatherId >= 200 && weatherId < 300) icon = '⛈️';
+        else if (weatherId >= 700 && weatherId < 800) icon = '🌫️';
         else icon = '☁️';
-        
-        // Цвет маркера от температуры
-        if (temp <= -20) color = '#3b82f6';
-        else if (temp <= 0) color = '#60a5fa';
-        else if (temp <= 10) color = '#86efac';
-        else if (temp <= 20) color = '#fde047';
-        else if (temp <= 30) color = '#fb923c';
-        else color = '#ef4444';
+        color = getTempColor(temp);
       }
       
       return `
         var customIcon = L.divIcon({
-          html: '<div style="background: ${color}; border-radius: 30px; padding: 8px; border: 2px solid white; text-align: center; min-width: 50px;"><div style="font-size: 20px;">${icon}</div><div style="font-size: 12px; font-weight: bold; color: white;">${temp}°</div></div>',
+          html: '<div style="background: ${color}; border-radius: 30px; padding: 6px 10px; border: 2px solid white; text-align: center; min-width: 50px; box-shadow: 0 2px 5px rgba(0,0,0,0.2);"><div style="font-size: 20px;">${icon}</div><div style="font-size: 12px; font-weight: bold; color: white;">${temp}°</div></div>',
           className: 'custom-marker',
-          iconSize: [50, 50]
+          iconSize: [50, 50],
+          popupAnchor: [0, -25]
         });
         
         var marker = L.marker([${city.coord.lat}, ${city.coord.lon}], { icon: customIcon }).addTo(map);
+        
+        var popupContent = '<div style="text-align: center; min-width: 150px;">' +
+          '<b style="font-size: 16px;">${city.name}</b><br>' +
+          '<span style="font-size: 32px;">${icon}</span><br>' +
+          '<span style="font-size: 20px; font-weight: bold;">${temp}°C</span><br>' +
+          '<hr style="margin: 5px 0;">' +
+          '<div style="text-align: left;">' +
+          '<div>💨 Ветер: ${weather ? weather.wind.speed : '?'} м/с</div>' +
+          '<div>☁️ Облачность: ${weather ? weather.clouds.all : '?'}%</div>' +
+          '<div>📊 Давление: ${weather ? weather.main.pressure : '?'} гПа</div>' +
+          '<div>💧 Влажность: ${weather ? weather.main.humidity : '?'}%</div>' +
+          '</div>' +
+          '</div>';
+        
+        marker.bindPopup(popupContent);
+        
         marker.on('click', function() {
-          window.ReactNativeWebView.postMessage(JSON.stringify({ city: '${city.name}' }));
+          window.ReactNativeWebView.postMessage(JSON.stringify({ city: '${city.name}', weather: ${JSON.stringify(weather || {})} }));
         });
       `;
     }).join('');
@@ -154,6 +138,7 @@ export default function MapScreen() {
           body { margin: 0; padding: 0; overflow: hidden; }
           #map { position: absolute; top: 0; bottom: 0; width: 100%; height: 100%; }
           .custom-marker { background: transparent; border: none; }
+          .leaflet-popup-content { margin: 12px; }
         </style>
       </head>
       <body>
@@ -169,12 +154,10 @@ export default function MapScreen() {
           
           ${markersJS}
           
-          function updateMarkers() {
-            // Функция для обновления маркеров при загрузке данных
-          }
-          
           window.onload = function() {
-            window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'ready' }));
+            setTimeout(function() {
+              window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'ready' }));
+            }, 500);
           };
         </script>
       </body>
@@ -182,27 +165,51 @@ export default function MapScreen() {
     `;
   };
 
-  const handleMessage = (event) => {
-    try {
-      const data = JSON.parse(event.nativeEvent.data);
-      if (data.city) {
-        handleMarkerPress(data.city);
-      }
-    } catch (e) {
-      console.log('Message error:', e);
-    }
+    const handleMessage = (event) => {
+        try {
+            const data = JSON.parse(event.nativeEvent.data);
+            if (data.city && data.weather) {
+                const w = data.weather;
+                Alert.alert(
+                    `${data.city}`,
+                    `Температура: ${Math.round(w.main?.temp || 0)}°C\n` +
+                    `Ветер: ${w.wind?.speed || 0} м/с\n` +
+                    `Облачность: ${w.clouds?.all || 0}%\n` +
+                    `Давление: ${w.main?.pressure || 0} гПа\n` +
+                    `Влажность: ${w.main?.humidity || 0}%`
+                );
+            }
+        } catch (e) {
+            console.log('Message error:', e);
+        }
+    };
+
+  // Информация о слоях
+  const showLayerInfo = (layer) => {
+    const info = {
+      temperature: '🌡️ ТЕМПЕРАТУРА\n\nЦвет маркера показывает температуру:\n🔵 Синий: холодно\n🟢 Зелёный: прохладно\n🟡 Жёлтый: тепло\n🟠 Оранжевый: жарко\n🔴 Красный: очень жарко',
+      rain: '🌧️ ОСАДКИ\n\nИконки на маркерах:\n☀️ Ясно\n🌧️ Дождь\n❄️ Снег\n⛈️ Гроза\n🌫️ Туман',
+      wind: '💨 ВЕТЕР\n\nСкорость ветра указана в м/с при нажатии на маркер',
+      clouds: '☁️ ОБЛАЧНОСТЬ\n\nУровень облачности в процентах при нажатии на маркер',
+      pressure: '📊 ДАВЛЕНИЕ\n\nАтмосферное давление в гПа при нажатии на маркер'
+    };
+    Alert.alert(`📋 Слой: ${layer}`, info[layer]);
   };
 
-  const handleLoadEnd = () => {
-    setLoading(false);
-  };
+  const layers = [
+    { id: 'temperature', name: '🌡️ Температура' },
+    { id: 'rain', name: '🌧️ Осадки' },
+    { id: 'wind', name: '💨 Ветер' },
+    { id: 'clouds', name: '☁️ Облачность' },
+    { id: 'pressure', name: '📊 Давление' }
+  ];
 
   return (
     <View style={styles.container}>
       {loading && (
         <View style={styles.loader}>
           <ActivityIndicator size="large" color="#007AFF" />
-          <Text style={styles.loaderText}>Загрузка карты...</Text>
+          <Text style={styles.loaderText}>Загрузка карты и погоды...</Text>
         </View>
       )}
       
@@ -211,131 +218,46 @@ export default function MapScreen() {
         source={{ html: getMapHTML() }}
         style={styles.map}
         onMessage={handleMessage}
-        onLoadEnd={handleLoadEnd}
+        onLoadEnd={() => setLoading(false)}
         originWhitelist={['*']}
         javaScriptEnabled={true}
         domStorageEnabled={true}
-        allowsInlineMediaPlayback={true}
       />
 
-      {/* Панель слоёв */}
+      {/* Панель управления слоями (горизонтальная) */}
       <View style={styles.layerPanelContainer}>
         <ScrollView 
           horizontal 
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.layerPanel}
         >
-          {['temperature', 'rain', 'wind', 'clouds', 'pressure'].map((layer) => (
+          {layers.map(layer => (
             <TouchableOpacity
-              key={layer}
+              key={layer.id}
               style={[
                 styles.layerButton,
-                activeLayer === layer && styles.activeLayer
+                activeLayer === layer.id && styles.activeLayer
               ]}
               onPress={() => {
-                setActiveLayer(layer);
-                showLayerInfo(layer);
+                setActiveLayer(layer.id);
+                showLayerInfo(layer.id);
               }}
             >
-              <Text style={styles.layerButtonText}>
-                {layer === 'temperature' && '🌡️ Температура'}
-                {layer === 'rain' && '🌧️ Осадки'}
-                {layer === 'wind' && '💨 Ветер'}
-                {layer === 'clouds' && '☁️ Облачность'}
-                {layer === 'pressure' && '📊 Давление'}
-              </Text>
+              <Text style={styles.layerButtonText}>{layer.name}</Text>
             </TouchableOpacity>
           ))}
         </ScrollView>
       </View>
 
-      {/* Кнопка центра */}
+      {/* Кнопка "Вернуться к центру" */}
       <TouchableOpacity style={[styles.button, styles.centerButton]} onPress={centerMap}>
-        <Text style={styles.buttonText}>🎯 Центр</Text>
+        <Text style={styles.buttonText}>🎯 Вернуться к центру</Text>
       </TouchableOpacity>
 
-      {/* Кнопка всех маркеров */}
+      {/* Кнопка "Показать все маркеры" */}
       <TouchableOpacity style={[styles.button, styles.allButton]} onPress={showAllMarkers}>
-        <Text style={styles.buttonText}>📍 Все маркеры</Text>
+        <Text style={styles.buttonText}>📍 Показать все маркеры</Text>
       </TouchableOpacity>
-
-      {/* Модальное окно с погодой */}
-      <Modal
-        animationType="slide"
-        transparent={true}
-        visible={modalVisible}
-        onRequestClose={() => setModalVisible(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>{selectedCity}</Text>
-            
-            {selectedWeather && (
-              <>
-                <View style={styles.weatherRow}>
-                  <Text style={styles.weatherIcon}>
-                    {selectedWeather.weather[0].id === 800 ? '☀️' :
-                     selectedWeather.weather[0].id >= 600 ? '❄️' :
-                     selectedWeather.weather[0].id >= 300 ? '🌧️' :
-                     selectedWeather.weather[0].id >= 200 ? '⛈️' : '☁️'}
-                  </Text>
-                  <Text style={styles.weatherTemp}>
-                    {Math.round(selectedWeather.main.temp)}°C
-                  </Text>
-                </View>
-                
-                <Text style={styles.weatherDesc}>
-                  {selectedWeather.weather[0].description}
-                </Text>
-                
-                <View style={styles.detailsGrid}>
-                  <View style={styles.detailItem}>
-                    <Text style={styles.detailLabel}>🌡️ Ощущается</Text>
-                    <Text style={styles.detailValue}>
-                      {Math.round(selectedWeather.main.feels_like)}°C
-                    </Text>
-                  </View>
-                  
-                  <View style={styles.detailItem}>
-                    <Text style={styles.detailLabel}>💨 Ветер</Text>
-                    <Text style={styles.detailValue}>
-                      {selectedWeather.wind.speed} м/с
-                    </Text>
-                  </View>
-                  
-                  <View style={styles.detailItem}>
-                    <Text style={styles.detailLabel}>☁️ Облачность</Text>
-                    <Text style={styles.detailValue}>
-                      {selectedWeather.clouds.all}%
-                    </Text>
-                  </View>
-                  
-                  <View style={styles.detailItem}>
-                    <Text style={styles.detailLabel}>📊 Давление</Text>
-                    <Text style={styles.detailValue}>
-                      {selectedWeather.main.pressure} гПа
-                    </Text>
-                  </View>
-                  
-                  <View style={styles.detailItem}>
-                    <Text style={styles.detailLabel}>💧 Влажность</Text>
-                    <Text style={styles.detailValue}>
-                      {selectedWeather.main.humidity}%
-                    </Text>
-                  </View>
-                </View>
-              </>
-            )}
-            
-            <TouchableOpacity 
-              style={styles.closeButton}
-              onPress={() => setModalVisible(false)}
-            >
-              <Text style={styles.closeButtonText}>Закрыть</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
     </View>
   );
 }
@@ -355,6 +277,8 @@ const styles = StyleSheet.create({
     zIndex: 10,
   },
   loaderText: { marginTop: 10, fontSize: 16, color: '#666' },
+  
+  // Панель слоёв
   layerPanelContainer: {
     position: 'absolute',
     bottom: 20,
@@ -367,9 +291,9 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   layerButton: {
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
     paddingVertical: 8,
-    marginHorizontal: 4,
+    marginHorizontal: 5,
     backgroundColor: 'rgba(0,0,0,0.75)',
     borderRadius: 25,
     borderWidth: 1,
@@ -377,13 +301,14 @@ const styles = StyleSheet.create({
   },
   activeLayer: {
     backgroundColor: '#007AFF',
-    borderColor: 'white',
   },
   layerButtonText: {
     color: 'white',
     fontSize: 12,
     fontWeight: '600',
   },
+  
+  // Кнопки управления
   button: {
     position: 'absolute',
     paddingHorizontal: 14,
@@ -395,91 +320,7 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.3,
     elevation: 5,
   },
-  centerButton: {
-    top: 50,
-    right: 16,
-  },
-  allButton: {
-    top: 110,
-    right: 16,
-  },
-  buttonText: {
-    color: 'white',
-    fontWeight: 'bold',
-    fontSize: 12,
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  modalContent: {
-    backgroundColor: 'white',
-    borderRadius: 20,
-    padding: 20,
-    width: width - 40,
-    maxHeight: height - 100,
-  },
-  modalTitle: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    textAlign: 'center',
-    marginBottom: 15,
-  },
-  weatherRow: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 10,
-  },
-  weatherIcon: {
-    fontSize: 50,
-    marginRight: 15,
-  },
-  weatherTemp: {
-    fontSize: 48,
-    fontWeight: 'bold',
-  },
-  weatherDesc: {
-    fontSize: 16,
-    color: '#666',
-    textAlign: 'center',
-    marginBottom: 20,
-    textTransform: 'capitalize',
-  },
-  detailsGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
-  },
-  detailItem: {
-    width: '48%',
-    backgroundColor: '#f5f5f5',
-    borderRadius: 10,
-    padding: 12,
-    marginBottom: 10,
-    alignItems: 'center',
-  },
-  detailLabel: {
-    fontSize: 12,
-    color: '#666',
-    marginBottom: 5,
-  },
-  detailValue: {
-    fontSize: 16,
-    fontWeight: 'bold',
-  },
-  closeButton: {
-    backgroundColor: '#007AFF',
-    borderRadius: 10,
-    padding: 12,
-    alignItems: 'center',
-    marginTop: 10,
-  },
-  closeButtonText: {
-    color: 'white',
-    fontWeight: 'bold',
-    fontSize: 16,
-  },
+  centerButton: { top: 50, right: 16 },
+  allButton: { top: 110, right: 16 },
+  buttonText: { color: 'white', fontWeight: 'bold', fontSize: 12 },
 });
